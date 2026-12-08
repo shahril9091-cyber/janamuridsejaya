@@ -315,6 +315,14 @@
   .app-tabs{display:flex;gap:10px;margin-bottom:18px;}
   .app-tabs .btn[aria-selected="true"]{background:var(--navy-2);color:#fff;}
   #adminLoginError{color:var(--danger);font-size:12px;margin-bottom:12px;}
+  .akses-list{max-height:360px;overflow:auto;border:1px solid #e3e8ef;border-radius:8px;}
+  .akses-row{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 12px;border-top:1px solid #eef1f5;font-size:13px;}
+  .akses-row:first-child{border-top:0;}
+  .akses-row small{color:var(--muted);}
+  .akses-row .acts{display:flex;gap:6px;flex-shrink:0;}
+  .akses-row button{padding:5px 10px;font-size:12px;}
+  .btn-buang{background:#fdecea;color:var(--danger);border:1px solid #f3c7c0;border-radius:8px;cursor:pointer;font:inherit;font-weight:600;}
+  .req-box{background:#fff8e6;border:1px solid #f1dca6;border-radius:8px;padding:10px 12px;margin-bottom:12px;}
   .logout-btn{
     background:rgba(255,255,255,.12); color:#fff; border:1px solid rgba(255,255,255,.25);
     border-radius:8px; padding:6px 12px; font-size:11.5px; cursor:pointer;
@@ -556,6 +564,20 @@
     </div>
   </div>
 
+  <!-- URUS AKSES E-MEL -->
+  <div class="panel">
+    <h2><span class="num">2</span>Urus Akses E-mel Guru &amp; Staf</h2>
+    <p class="sub">Tambah e-mel guru baharu atau kerani, dan buang e-mel guru yang berpindah. Senarai ini dikongsi dengan eGuruSejaya.</p>
+    <div id="aksesReq"></div>
+    <div class="toolbar" style="margin-bottom:10px;">
+      <div class="search" style="flex:1;"><input id="aksesBaru" type="email" placeholder="E-mel baharu (cth: g-12345678@moe-dl.edu.my)" aria-label="E-mel baharu"></div>
+      <button class="btn btn-primary" id="aksesTambah">Tambah</button>
+    </div>
+    <div class="search" style="margin-bottom:8px;"><input id="aksesCari" type="search" placeholder="Cari e-mel..." aria-label="Cari e-mel"></div>
+    <p class="sub" id="aksesInfo" style="margin-bottom:8px;"></p>
+    <div id="aksesList" class="akses-list"></div>
+  </div>
+
     </div>
   </section>
   <section id="teacherPanel" role="tabpanel" aria-labelledby="teacherTab">
@@ -649,7 +671,7 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
-import { getDatabase, ref, set, get, child, onValue } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-database.js";
+import { getDatabase, ref, set, get, child, onValue, update } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-database.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
 
 const firebaseConfig = {
@@ -784,6 +806,7 @@ function enterApp(){
 function leaveApp(){
   isLoggedIn = false;
   isAdmin = false;
+  try{ stopAkses(); }catch{}
   stopData();
   showTab('teacher');
   appEl.style.display = 'none';
@@ -804,6 +827,7 @@ onAuthStateChanged(auth, async user=>{
   if(admin || guru){
     showLoginError('');
     enterApp();
+    if(admin) startAkses();
   }else{
     leaveApp();
     let req = null;
@@ -812,6 +836,55 @@ onAuthStateChanged(auth, async user=>{
     showReq(req);
     loginBtn.style.display = 'none';
     loginSwitch.style.display = '';
+  }
+});
+
+/* ---------- urus akses e-mel (admin sahaja; Rules menolak bukan admin) ---------- */
+let aksesData = {}, offAkses = null, buangPending = '';
+const keyToEmail = k => String(k).replaceAll(',', '.');
+const escA = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function startAkses(){
+  stopAkses();
+  offAkses = onValue(ref(db, 'akses'), s=>{ aksesData = s.val() || {}; renderAkses(); }, ()=>{});
+}
+function stopAkses(){ if(offAkses){ offAkses(); offAkses = null; } aksesData = {}; renderAkses(); }
+function renderAkses(){
+  const list = document.getElementById('aksesList'); if(!list) return;
+  const q = document.getElementById('aksesCari').value.trim().toLowerCase();
+  const users = Object.keys(aksesData.pengguna || {}).filter(k=> aksesData.pengguna[k] === true).map(keyToEmail).sort();
+  const admins = Object.keys(aksesData.admin || {}).filter(k=> aksesData.admin[k] === true).map(keyToEmail).sort();
+  const shown = users.filter(e=> !q || e.includes(q));
+  document.getElementById('aksesInfo').textContent = `${users.length} e-mel dibenarkan. Admin: ${admins.join(', ')}`;
+  list.innerHTML = shown.length ? shown.map(e=> `<div class="akses-row"><span>${escA(e)}</span><div class="acts"><button class="btn-buang" data-ak="buang" data-e="${escA(e)}">Buang</button></div></div>`).join('')
+    : '<div class="akses-row"><small>Tiada e-mel sepadan.</small></div>';
+  const req = Object.entries(aksesData.permohonan || {}).filter(([,r])=> r && r.emel).sort((a,b)=> (a[1].masa||0)-(b[1].masa||0));
+  document.getElementById('aksesReq').innerHTML = req.length ? `<div class="req-box"><b>Permohonan akses (${req.length})</b>${req.map(([k,r])=> `<div class="akses-row"><span>${escA(r.nama)} <small>${escA(r.jawatan||'')} · ${escA(r.emel)}</small></span><div class="acts"><button class="btn btn-primary" data-ak="lulus" data-k="${escA(k)}">Lulus</button><button class="btn-buang" data-ak="tolak" data-k="${escA(k)}">Tolak</button></div></div>`).join('')}</div>` : '';
+}
+async function aksesAction(paths, msg){
+  try{ await update(ref(db), paths); toast(msg, 'ok'); }
+  catch(err){ toast('Gagal: ' + err.message, 'err'); }
+}
+document.getElementById('aksesCari').addEventListener('input', renderAkses);
+document.getElementById('aksesTambah').addEventListener('click', ()=>{
+  if(!isAdmin) return;
+  const inp = document.getElementById('aksesBaru'), em = inp.value.trim().toLowerCase();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){ toast('Format e-mel tidak sah.', 'err'); return; }
+  inp.value = '';
+  aksesAction({ ['akses/pengguna/' + emailKey(em)]: true, ['akses/permohonan/' + emailKey(em)]: null }, em + ' ditambah.');
+});
+document.getElementById('aksesBaru').addEventListener('keydown', e=>{ if(e.key === 'Enter') document.getElementById('aksesTambah').click(); });
+document.getElementById('adminPanel').addEventListener('click', e=>{
+  const b = e.target.closest('[data-ak]'); if(!b || !isAdmin) return;
+  const act = b.dataset.ak;
+  if(act === 'buang'){
+    const em = b.dataset.e;
+    if(buangPending !== em){ buangPending = em; toast('Klik Buang sekali lagi untuk membuang ' + em); setTimeout(()=>{ if(buangPending === em) buangPending = ''; }, 5000); return; }
+    buangPending = '';
+    aksesAction({ ['akses/pengguna/' + emailKey(em)]: null }, em + ' dibuang.');
+  }else if(act === 'lulus'){
+    aksesAction({ ['akses/pengguna/' + b.dataset.k]: true, ['akses/permohonan/' + b.dataset.k]: null }, 'Akses diluluskan.');
+  }else if(act === 'tolak'){
+    aksesAction({ ['akses/permohonan/' + b.dataset.k]: null }, 'Permohonan ditolak.');
   }
 });
 
