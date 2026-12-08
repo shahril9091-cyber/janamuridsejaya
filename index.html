@@ -466,6 +466,14 @@
     <h2>Log Masuk Guru</h2>
     <p class="tag">Sistem Jana Dokumen Murid · SK Seri Jaya</p>
     <div id="loginError"></div>
+    <div id="reqBox" style="display:none; text-align:left;">
+      <p id="reqStatus" style="font-size:13px; margin:0 0 10px;"></p>
+      <div id="reqForm">
+        <div class="field"><label for="reqNama">Nama penuh</label><input id="reqNama" maxlength="120"></div>
+        <div class="field"><label for="reqJawatan">Jawatan</label><input id="reqJawatan" maxlength="120" placeholder="cth: Guru, Kerani"></div>
+        <button class="btn btn-primary" id="reqSend">Mohon akses</button>
+      </div>
+    </div>
     <button class="btn btn-primary" id="loginBtn">Log masuk dengan Google</button>
     <button class="btn btn-ghost" id="loginSwitch" style="display:none; margin-top:8px;">Guna akaun lain</button>
     <p class="login-foot">Gunakan akaun DELIMa (atau e-mel) yang didaftarkan dalam eGuruSejaya. Data murid hanya dipaparkan kepada guru SK Seri Jaya.</p>
@@ -782,6 +790,7 @@ function leaveApp(){
   loginGate.style.display = 'flex';
 }
 onAuthStateChanged(auth, async user=>{
+  reqBox.style.display = 'none';
   if(!user || !user.email){
     leaveApp();
     loginBtn.style.display = '';
@@ -797,10 +806,37 @@ onAuthStateChanged(auth, async user=>{
     enterApp();
   }else{
     leaveApp();
-    showLoginError('E-mel ' + user.email + ' tiada dalam senarai guru SK Seri Jaya. Hubungi admin, atau guna akaun lain.');
+    let req = null;
+    try{ req = (await get(ref(db, 'akses/permohonan/' + k))).val(); }catch{}
+    showLoginError('E-mel ' + user.email + ' belum ada dalam senarai akses SK Seri Jaya.');
+    showReq(req);
     loginBtn.style.display = 'none';
     loginSwitch.style.display = '';
   }
+});
+
+/* ---------- mohon akses (guru baharu, kerani, dll.); admin luluskan dalam eGuruSejaya ---------- */
+const reqBox = document.getElementById('reqBox');
+function showReq(req){
+  reqBox.style.display = 'block';
+  document.getElementById('reqStatus').textContent = req
+    ? 'Permohonan anda sedang menunggu kelulusan admin. Muat semula halaman selepas diluluskan.'
+    : 'Isi nama dan jawatan, kemudian tekan Mohon akses. Admin akan meluluskan permohonan anda.';
+  document.getElementById('reqForm').style.display = req ? 'none' : 'block';
+  const nm = document.getElementById('reqNama');
+  if(!nm.value) nm.value = auth.currentUser?.displayName || '';
+}
+document.getElementById('reqSend').addEventListener('click', async ()=>{
+  const u = auth.currentUser; if(!u) return;
+  const nama = document.getElementById('reqNama').value.trim();
+  const jawatan = document.getElementById('reqJawatan').value.trim();
+  if(!nama){ showLoginError('Sila isi nama penuh.'); return; }
+  try{
+    const data = { emel: u.email, nama, jawatan, masa: Date.now() };
+    await set(ref(db, 'akses/permohonan/' + emailKey(u.email)), data);
+    showLoginError('');
+    showReq(data);
+  }catch(err){ showLoginError('Permohonan gagal dihantar: ' + err.message); }
 });
 
 /* ---------- toast ---------- */
