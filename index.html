@@ -466,12 +466,9 @@
     <h2>Log Masuk Guru</h2>
     <p class="tag">Sistem Jana Dokumen Murid · SK Seri Jaya</p>
     <div id="loginError"></div>
-    <div class="field">
-      <label for="loginPassword">Kata Laluan</label>
-      <input type="password" id="loginPassword" placeholder="••••••••" autocomplete="current-password">
-    </div>
-    <button class="btn btn-primary" id="loginBtn">Log Masuk</button>
-    <p class="login-foot">Sila masukkan kata laluan untuk mengakses sistem.</p>
+    <button class="btn btn-primary" id="loginBtn">Log masuk dengan Google</button>
+    <button class="btn btn-ghost" id="loginSwitch" style="display:none; margin-top:8px;">Guna akaun lain</button>
+    <p class="login-foot">Gunakan akaun DELIMa (atau e-mel) yang didaftarkan dalam eGuruSejaya. Data murid hanya dipaparkan kepada guru SK Seri Jaya.</p>
   </div>
 </div>
 
@@ -522,13 +519,9 @@
   <section id="adminPanel" role="tabpanel" aria-labelledby="adminTab" hidden>
     <form class="panel" id="adminLoginForm">
       <h2>Akses Admin</h2>
-      <p class="sub">Masukkan kata laluan admin untuk mengurus muat naik data murid.</p>
+      <p class="sub">Bahagian ini untuk admin sahaja (akaun dalam senarai admin) bagi mengurus muat naik data murid.</p>
       <div id="adminLoginError" role="alert" hidden></div>
-      <div class="field" style="max-width:320px;">
-        <label for="adminPassword">Kata Laluan Admin</label>
-        <input type="password" id="adminPassword" autocomplete="off" required>
-      </div>
-      <button class="btn btn-primary" type="submit">Buka Admin</button>
+      <button class="btn btn-primary" type="submit" id="adminOpenBtn">Buka Admin</button>
     </form>
     <div id="adminContent" hidden>
       <div class="toolbar"><button class="btn btn-ghost" id="lockAdminBtn">🔒 Kunci Admin</button></div>
@@ -649,6 +642,7 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
 import { getDatabase, ref, set, get, child, onValue } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-database.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyByVT6qPGJdFDO5W0__ixrITdEtyPwCz-Q",
@@ -662,12 +656,15 @@ const firebaseConfig = {
 
 const fbApp = initializeApp(firebaseConfig);
 const db = getDatabase(fbApp);
+const auth = getAuth(fbApp);
 
-/* ---------- login gate (paparan sahaja, tiada semakan backend) ---------- */
+/* ---------- log masuk (Firebase Authentication, akaun Google) ----------
+   Kawalan sebenar dibuat oleh Rules Realtime Database: hanya e-mel dalam akses/pengguna boleh membaca
+   students, dan hanya e-mel dalam akses/admin boleh memuat naik. Senarai e-mel diurus melalui eGuruSejaya. */
 const loginGate = document.getElementById('loginGate');
 const appEl = document.getElementById('app');
-const loginPassword = document.getElementById('loginPassword');
 const loginBtn = document.getElementById('loginBtn');
+const loginSwitch = document.getElementById('loginSwitch');
 const loginError = document.getElementById('loginError');
 const headerDateTime = document.getElementById('headerDateTime');
 function formatHeaderDateTime(date){
@@ -687,15 +684,16 @@ function updateHeaderDateTime(){
 updateHeaderDateTime();
 setInterval(updateHeaderDateTime, 1000);
 const logoutBtn = document.getElementById('logoutBtn');
-const VALID_PASSWORD = 'sksj';
-let isLoggedIn = false;
+let isLoggedIn = false;   // pengguna dalam senarai guru
+let isAdmin = false;      // pengguna dalam senarai admin
 let adminUnlocked = false;
+const emailKey = e => String(e || '').trim().toLowerCase().replaceAll('.', ',');
 const teacherTab = document.getElementById('teacherTab');
 const adminTab = document.getElementById('adminTab');
 const teacherPanel = document.getElementById('teacherPanel');
 const adminPanel = document.getElementById('adminPanel');
 const adminLoginForm = document.getElementById('adminLoginForm');
-const adminPassword = document.getElementById('adminPassword');
+const adminOpenBtn = document.getElementById('adminOpenBtn');
 const adminLoginError = document.getElementById('adminLoginError');
 const adminContent = document.getElementById('adminContent');
 
@@ -703,7 +701,6 @@ function lockAdmin(){
   adminUnlocked = false;
   adminContent.hidden = true;
   adminLoginForm.hidden = false;
-  adminPassword.value = '';
   adminLoginError.hidden = true;
   document.getElementById('fileInput').value = '';
 }
@@ -716,52 +713,94 @@ function showTab(tab){
   teacherTab.setAttribute('aria-selected', String(tab === 'teacher'));
   document.getElementById('siblingsTab').setAttribute('aria-selected', String(tab === 'siblings'));
   adminTab.setAttribute('aria-selected', String(isAdmin));
-  if(isAdmin) adminPassword.focus();
+  if(isAdmin) adminOpenBtn.focus();
 }
 teacherTab.addEventListener('click', ()=> showTab('teacher'));
 adminTab.addEventListener('click', ()=> showTab('admin'));
 document.getElementById('siblingsTab').addEventListener('click', ()=> showTab('siblings'));
 document.getElementById('lockAdminBtn').addEventListener('click', ()=>{
   lockAdmin();
-  adminPassword.focus();
+  adminOpenBtn.focus();
 });
 adminLoginForm.addEventListener('submit', e=>{
   e.preventDefault();
   if(!isLoggedIn) return;
-  if(adminPassword.value !== VALID_PASSWORD){
-    adminLoginError.textContent = 'Kata laluan admin salah.';
+  if(!isAdmin){
+    adminLoginError.textContent = 'Akaun ' + (auth.currentUser?.email || '') + ' tiada akses admin.';
     adminLoginError.hidden = false;
     return;
   }
   adminUnlocked = true;
-  adminPassword.value = '';
   adminLoginError.hidden = true;
   adminLoginForm.hidden = true;
   adminContent.hidden = false;
   document.getElementById('lockAdminBtn').focus();
 });
-function doLogin(){
-  loginError.style.display = 'none';
-  if(loginPassword.value !== VALID_PASSWORD){
-    loginError.textContent = loginPassword.value ? 'Kata laluan salah.' : 'Sila isi kata laluan.';
-    loginError.style.display = 'block';
+function showLoginError(msg){
+  loginError.textContent = msg;
+  loginError.style.display = msg ? 'block' : 'none';
+}
+const inAppBrowser = () => /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|Telegram|WhatsApp|; wv\)/i.test(navigator.userAgent);
+async function doLogin(){
+  showLoginError('');
+  if(inAppBrowser()){
+    showLoginError('Google tidak membenarkan log masuk dalam aplikasi ini. Buka pautan dalam Chrome atau Safari.');
     return;
   }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try{
+    if(auth.currentUser) await signOut(auth);   // "Guna akaun lain"
+    await signInWithPopup(auth, provider);
+  }catch(err){
+    const c = err?.code || '';
+    if(c === 'auth/popup-blocked' || c === 'auth/operation-not-supported-in-this-environment'){
+      try{ await signInWithRedirect(auth, provider); }catch(e2){ showLoginError('Log masuk gagal: ' + (e2?.message || e2)); }
+    }else if(c !== 'auth/popup-closed-by-user' && c !== 'auth/cancelled-popup-request'){
+      showLoginError('Log masuk gagal: ' + (err?.message || err));
+    }
+  }
+}
+getRedirectResult(auth).catch(err => showLoginError('Log masuk gagal: ' + (err?.message || err)));
+loginBtn.addEventListener('click', doLogin);
+loginSwitch.addEventListener('click', doLogin);
+logoutBtn.addEventListener('click', ()=> signOut(auth));
+
+function enterApp(){
   isLoggedIn = true;
   showTab('teacher');
   loginGate.style.display = 'none';
   appEl.style.display = 'block';
-  loginPassword.value = '';
+  startData();
 }
-loginBtn.addEventListener('click', doLogin);
-loginPassword.addEventListener('keydown', e=>{ if(e.key === 'Enter') doLogin(); });
-logoutBtn.addEventListener('click', ()=>{
+function leaveApp(){
   isLoggedIn = false;
+  isAdmin = false;
+  stopData();
   showTab('teacher');
   appEl.style.display = 'none';
   loginGate.style.display = 'flex';
-  loginPassword.value = '';
-  loginPassword.focus();
+}
+onAuthStateChanged(auth, async user=>{
+  if(!user || !user.email){
+    leaveApp();
+    loginBtn.style.display = '';
+    loginSwitch.style.display = 'none';
+    return;
+  }
+  const k = emailKey(user.email);
+  const own = async path=>{ try{ return (await get(ref(db, path + k))).val() === true; }catch{ return false; } };
+  const [admin, guru] = await Promise.all([own('akses/admin/'), own('akses/pengguna/')]);
+  isAdmin = admin;
+  if(admin || guru){
+    showLoginError('');
+    enterApp();
+  }else{
+    leaveApp();
+    showLoginError('E-mel ' + user.email + ' tiada dalam senarai guru SK Seri Jaya. Hubungi admin, atau guna akaun lain.');
+    loginBtn.style.display = 'none';
+    loginSwitch.style.display = '';
+  }
 });
 
 /* ---------- toast ---------- */
@@ -1041,16 +1080,28 @@ async function handleFile(file){
   }
 }
 
-/* ---------- live listen to students ---------- */
-onValue(ref(db, 'students'), (snap)=>{
+/* ---------- live listen (hanya selepas log masuk guru yang dibenarkan) ---------- */
+let dataUnsubs = [];
+function startData(){
+  stopData();
+  dataUnsubs.push(onValue(ref(db, 'students'), onStudents, err=> toast('Data murid tidak dapat dibaca: ' + err.message, 'err')));
+  dataUnsubs.push(onValue(ref(db, 'meta/lastUpload'), onLastUpload, ()=>{}));
+}
+function stopData(){
+  dataUnsubs.forEach(off=> off());
+  dataUnsubs = [];
+  allStudents = {};
+  try{ populateClassFilter(); renderTable(); refreshFamilies(); }catch{}
+}
+function onStudents(snap){
   allStudents = snap.val() || {};
   populateClassFilter();
   renderTable();
   refreshFamilies();
-});
+}
 
 /* ---------- live listen to last upload info ---------- */
-onValue(ref(db, 'meta/lastUpload'), (snap)=>{
+function onLastUpload(snap){
   const info = snap.val();
   const box = document.getElementById('lastUploadInfo');
   if(!info){ box.style.display = 'none'; return; }
@@ -1058,7 +1109,7 @@ onValue(ref(db, 'meta/lastUpload'), (snap)=>{
   const dtStr = dt ? dt.toLocaleString('ms-MY') : '-';
   box.style.display = 'block';
   box.innerHTML = `📌 Data terkini: <b>${info.count ?? '-'}</b> murid — dari fail <b>${(info.filename||'-').replace(/[<>&]/g, c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}</b>, dimuat naik pada ${dtStr}`;
-});
+}
 
 function populateClassFilter(){
   const sel = document.getElementById('classFilter');
